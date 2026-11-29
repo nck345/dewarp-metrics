@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 from tqdm.auto import tqdm
 from python.checkpoint_utils import StepCkpt, is_endpoint_error, remount_google_drive, safe_read_csv, safe_to_csv
-from python.ocr_eval import evaluate_ocr, extract_doc_id, PAPER_70_IDS
+from python.ocr_eval import evaluate_ocr, extract_doc_id, PAPER_SUBSET_IDS, PAPER_70_IDS
 from python.ms_ssim_torch import HighPrecisionMSSSIM, evaluate_ms_ssim_pair
 
 def copy_file_with_retry(s_path, d_path, max_retries=5, base_delay=0.5):
@@ -276,7 +276,10 @@ def run_evaluation(pred_dir, gt_dir, model_name='Model', benchmark='docunet_130'
 	valid_pairs = []
 	for p_name in all_pred:
 		doc_id = extract_doc_id(p_name)
-		if benchmark == 'docunet_paper_70':
+		if benchmark == 'docunet_paper_subset':
+			if doc_id not in PAPER_SUBSET_IDS:
+				continue
+		elif benchmark == 'docunet_paper_70':
 			try:
 				if int(doc_id) not in PAPER_70_IDS:
 					continue
@@ -621,7 +624,7 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 	if num_workers is None or num_workers < 1:
 		num_workers = min(4, os.cpu_count() or 2)
 
-	all_supported = ['docunet_130', 'dir300', 'docreal']
+	all_supported = ['docunet_paper_subset', 'docunet_130', 'dir300', 'docreal']
 	if benchmarks is None or benchmarks == 'all' or (isinstance(benchmarks, (list, tuple)) and 'all' in benchmarks):
 		target_bms = all_supported
 	elif isinstance(benchmarks, str):
@@ -676,11 +679,16 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 					print(f'🔄 [RESUME] Báo cáo trước đó của [{model_name.upper()}] trên [{bm.upper()}] còn thiếu bước đo. Tiếp tục từ checkpoint...')
 
 		gt_dir = os.path.join(base_dir, 'benchmarks', bm, 'scan')
-		if not os.path.exists(gt_dir) and bm == 'docunet_130':
-			gt_dir = os.path.join(base_dir, 'data_benchmark', 'scan', 'scan')
+		if not os.path.exists(gt_dir) and bm in ('docunet_paper_subset', 'docunet_130'):
+			cand_130 = os.path.join(base_dir, 'benchmarks', 'docunet_130', 'scan')
+			gt_dir = cand_130 if os.path.exists(cand_130) else os.path.join(base_dir, 'data_benchmark', 'scan', 'scan')
 
 		pred_dir = os.path.join(base_dir, 'predictions', model_name, bm)
-		if not os.path.exists(pred_dir) and bm == 'docunet_130':
+		if not os.path.exists(pred_dir) and bm == 'docunet_paper_subset':
+			cand_pred_130 = os.path.join(base_dir, 'predictions', model_name, 'docunet_130')
+			if os.path.exists(cand_pred_130):
+				pred_dir = cand_pred_130
+		if not os.path.exists(pred_dir) and bm in ('docunet_paper_subset', 'docunet_130'):
 			pred_dir = os.path.join(base_dir, 'predictions', model_name)
 
 		if not os.path.exists(gt_dir):
@@ -692,7 +700,12 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 
 		cache_dir = os.path.join(base_dir, 'gt_cache')
 		os.makedirs(cache_dir, exist_ok=True)
-		ocr_cache_json = os.path.join(cache_dir, f'{bm}_tesseract_cache.json')
+		sub_cache = os.path.join(cache_dir, f'{bm}_tesseract_cache.json')
+		full_cache = os.path.join(cache_dir, 'docunet_130_tesseract_cache.json')
+		if bm == 'docunet_paper_subset' and not os.path.exists(sub_cache) and os.path.exists(full_cache):
+			ocr_cache_json = full_cache
+		else:
+			ocr_cache_json = sub_cache
 
 		target_output_csv = detail_csv if save_details else bm_sum_csv
 
@@ -735,7 +748,13 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 		os.makedirs(report_dir, exist_ok=True)
 
 		model_summary_csv = os.path.join(report_dir, f'{model_name}_summary.csv')
-		safe_to_csv(master_df, model_summary_csv, index=False, encoding='utf-8')
+		prev_mod_df = safe_read_csv(model_summary_csv)
+		if prev_mod_df is not None and not prev_mod_df.empty and 'Benchmark' in prev_mod_df.columns:
+			prev_mod_df = prev_mod_df[~prev_mod_df['Benchmark'].isin(master_df['Benchmark'])]
+			merged_mod_df = pd.concat([prev_mod_df, master_df], ignore_index=True)
+		else:
+			merged_mod_df = master_df
+		safe_to_csv(merged_mod_df, model_summary_csv, index=False, encoding='utf-8')
 
 		all_summary_csv = os.path.join(report_dir, 'benchmark_summary.csv')
 		existing_df = safe_read_csv(all_summary_csv)
@@ -764,8 +783,8 @@ if __name__ == '__main__':
 	parser.add_argument('--pred_dir', type=str, default=None, help='Directory of dewarped images')
 	parser.add_argument('--gt_dir', type=str, default=None, help='Directory of ground truth scan images')
 	parser.add_argument('--model_name', type=str, default='Model', help='Name of the evaluated model')
-	parser.add_argument('--benchmark', type=str, default='docunet_130',
-	                    choices=['docunet_paper_70', 'docunet_130', 'dir300', 'docreal', 'all'])
+	parser.add_argument('--benchmark', type=str, default='docunet_paper_subset',
+	                    choices=['docunet_paper_subset', 'docunet_paper_70', 'docunet_130', 'dir300', 'docreal', 'all'])
 	parser.add_argument('--output_csv', type=str, default=None, help='Path to output merged CSV report')
 	parser.add_argument('--ocr_cache_json', type=str, default=None, help='Path to cache GT OCR JSON')
 	parser.add_argument('--octave_bin', type=str, default='octave', help='Path to GNU Octave executable')
