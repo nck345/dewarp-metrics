@@ -324,14 +324,22 @@ def run_evaluation(pred_dir, gt_dir, model_name='Model', benchmark='docunet_130'
 		print('Warning: No valid image pairs found.')
 		return pd.DataFrame()
 
-	seed_df = None
-	seed_path = seed_csv if (seed_csv and os.path.exists(seed_csv)) else (output_csv if (output_csv and save_details and os.path.exists(output_csv)) else None)
-	if resume and seed_path:
-		raw_seed = safe_read_csv(seed_path)
-		if raw_seed is not None and not raw_seed.empty and 'Dewarped_Image' in raw_seed.columns:
-			if 'Index' in raw_seed.columns:
-				raw_seed = raw_seed[raw_seed['Index'].astype(str) != 'SUMMARY'].copy()
-			seed_df = raw_seed
+	seed_cands = []
+	if seed_csv:
+		seed_cands.extend(list(seed_csv) if isinstance(seed_csv, (list, tuple)) else [seed_csv])
+	if output_csv and save_details and output_csv not in seed_cands:
+		seed_cands.append(output_csv)
+	seed_frames = []
+	if resume:
+		for sp in seed_cands:
+			if not sp or not os.path.exists(sp):
+				continue
+			raw_seed = safe_read_csv(sp)
+			if raw_seed is not None and not raw_seed.empty and 'Dewarped_Image' in raw_seed.columns:
+				if 'Index' in raw_seed.columns:
+					raw_seed = raw_seed[raw_seed['Index'].astype(str) != 'SUMMARY'].copy()
+				seed_frames.append(raw_seed)
+	seed_df = pd.concat(seed_frames, ignore_index=True).drop_duplicates(subset=['Dewarped_Image', 'Scan_GT'], keep='first') if seed_frames else None
 
 	df_ms_ssim = None
 	df_ldm = None
@@ -708,6 +716,11 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 			ocr_cache_json = sub_cache
 
 		target_output_csv = detail_csv if save_details else bm_sum_csv
+		seed_cands = [detail_csv]
+		if bm == 'docunet_130':
+			seed_cands.append(os.path.join(report_dir, f'{model_name}_docunet_paper_subset_details.csv'))
+		elif bm == 'docunet_paper_subset':
+			seed_cands.append(os.path.join(report_dir, f'{model_name}_docunet_130_details.csv'))
 
 		df_sum = run_evaluation(
 			pred_dir=pred_dir,
@@ -726,7 +739,7 @@ def run_benchmark_suite(base_dir, model_name='DocTr', benchmarks=None,
 			save_details=save_details,
 			resume=resume,
 			checkpoint_dir=ckpt_dir,
-			seed_csv=detail_csv
+			seed_csv=seed_cands
 		)
 
 		if df_sum is not None and not df_sum.empty:

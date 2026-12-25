@@ -227,9 +227,13 @@ for i = 1:num_pairs
     m1 = (A1 == 0);
     ref_msk(m1) = 0;
 
-    % Setup on-disk SIFT cache directory for cross-worker & cross-model acceleration
+    % Setup on-disk SIFT cache directory isolated per benchmark family
+    cache_bm = regexprep(lower(benchmark_name), '[^a-z0-9_]', '_');
+    if any(strcmp(cache_bm, {'docunet_paper_subset', 'docunet_130', 'docunet_paper_70'}))
+        cache_bm = 'docunet';
+    end
     if exist('/content', 'dir')
-        disk_sift_dir = '/content/benchmark_cache/sift_cache';
+        disk_sift_dir = fullfile('/content/benchmark_cache/sift_cache', cache_bm);
     else
         disk_sift_dir = fullfile(fileparts(gt_dir), 'sift_cache');
     end
@@ -290,7 +294,9 @@ for i = 1:num_pairs
                 sift2 = sift2_out;
                 im2 = im2_out;
                 pyrd2 = pyrd2_out;
-                save(disk_mat_file, 'sift2', 'im2', 'pyrd2', '-v7');
+                tmp_mat_file = [disk_mat_file, '.tmp_', num2str(part_idx), '.mat'];
+                save(tmp_mat_file, 'sift2', 'im2', 'pyrd2', '-v7');
+                movefile(tmp_mat_file, disk_mat_file);
             catch
             end
         end
